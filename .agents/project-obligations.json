@@ -1,0 +1,29 @@
+{
+  "schema": "project-obligations-v1",
+  "covered_documents": [
+    "AGENTS.md",
+    "README.md",
+    "STAGE1_WRITEUP.md"
+  ],
+  "obligations": [
+    {
+      "id": "PLE-HARNESS-VERIFY",
+      "status": "verified",
+      "source_docs": ["AGENTS.md", "README.md", "STAGE1_WRITEUP.md"],
+      "code_paths": [
+        "harness.py",
+        "ple_tools/engineering_verify.py",
+        "scripts/generate_stage1_analysis.py",
+        "submission.yaml"
+      ],
+      "test_paths": ["tests/test_engineering_verify.py"],
+      "evidence_paths": [
+        "figures/1_architecture_diagram.png",
+        "figures/2_score_vs_cost.png",
+        "figures/3_dev_failure_breakdown.png",
+        "figures/cover_media_gallery.png"
+      ],
+      "depends_on": []
+    }
+  ]
+}
