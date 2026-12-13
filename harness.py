@@ -42,6 +42,7 @@ import tempfile
 from typing import Any
 
 import taskbridge
+from ple_tools.engineering_verify import build_prompt_preamble
 
 HERE = pathlib.Path(__file__).resolve().parent
 # npm ci, from package-lock.json
@@ -63,12 +64,21 @@ COMPAT = {
 # A model pi's catalog does not know gets these limits; tune them for yours.
 UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
 NOTE = (
-    "You are working on an engineering task. Your tools act on the task's Linux"
-    " container, whose working directory is {workdir}; it has no internet"
-    " access. Read the whole instruction and the files it points to, put every"
-    " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. When you are done, reply with a short summary of"
-    " what you delivered and where."
+    "You are working on a real-world physical engineering task. Your tools act"
+    " on the task's Linux container, whose working directory is {workdir}; it"
+    " has no internet access. Follow this 4-phase engineering discipline:\n"
+    "1. Inventory & Spec Extraction: Read the entire instruction and inspect"
+    " all files (drawings, IFC/DXF CAD, PDFs, spreadsheets, code tables) in"
+    " {workdir} before solving.\n"
+    "2. Dimensional & Code-Clause Rigor: Use Python via bash to verify every"
+    " SI/Imperial unit conversion and cross-check code clauses and geometry"
+    " clearances.\n"
+    "3. Independent Self-Verification: Recompute critical numbers, check"
+    " boundary/clash constraints, and validate output schemas (JSON/CSV/IFC4)\n"
+    "4. Deliverable Audit: Write every deliverable exactly where and in the"
+    " format requested (never leave deliverables only in your final text"
+    " message) and verify non-empty files on disk before replying with a"
+    " concise summary."
 )
 
 
@@ -285,13 +295,17 @@ async def solve(session: taskbridge.Session) -> str:
           NOTE.format(workdir=session.workdir),
       ]
       run = Run(session, model)
+      prompt_payload = (
+          build_prompt_preamble(session.instruction, session.workdir)
+          + session.instruction
+      )
       done = await taskbridge.run_process(
           argv,
           session,
           env=env,
           cwd=str(work),
           on_line=run.on_line,
-          stdin=session.instruction.encode(),
+          stdin=prompt_payload.encode(),
           stop_before_sec=STOP_BEFORE_SEC,
           log_prefix="pi: ",
       )
