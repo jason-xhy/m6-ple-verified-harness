@@ -10,6 +10,7 @@ import csv
 import json
 import pathlib
 import re
+import zipfile
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -112,7 +113,7 @@ def convert_unit(value: float, from_unit: str, to_unit: str) -> float:
 
 
 _DELIVERABLE_EXTS = (
-    "md", "txt", "json", "csv", "xlsx", "pdf", "ifc", "dxf", "py", "yaml", "yml"
+    "md", "txt", "json", "csv", "xlsx", "docx", "zip", "pdf", "ifc", "dxf", "py", "yaml", "yml"
 )
 _PATH_RE = re.compile(
     rf"(?<![A-Za-z0-9_])([A-Za-z0-9_./-]+\.(?:{'|'.join(_DELIVERABLE_EXTS)}))\b"
@@ -162,6 +163,27 @@ def audit_deliverables(workdir: str | pathlib.Path, required_paths: Iterable[str
                 if "ISO-10303-21;" not in head:
                     invalid.append(f"{rel}: missing ISO-10303-21 header")
                     continue
+            elif ext in (".xlsx", ".docx", ".zip"):
+                if not zipfile.is_zipfile(p):
+                    invalid.append(f"{rel}: invalid zip/OOXML archive")
+                    continue
+                with zipfile.ZipFile(p, "r") as zf:
+                    names = zf.namelist()
+                    if not names:
+                        invalid.append(f"{rel}: empty zip archive")
+                        continue
+                    bad_member = zf.testzip()
+                    if bad_member is not None:
+                        invalid.append(f"{rel}: corrupt zip member {bad_member}")
+                        continue
+                    if ext == ".docx":
+                        if "word/document.xml" not in names or zf.getinfo("word/document.xml").file_size == 0:
+                            invalid.append(f"{rel}: missing or empty word/document.xml")
+                            continue
+                    elif ext == ".xlsx":
+                        if "[Content_Types].xml" not in names or not any(n.startswith("xl/") for n in names):
+                            invalid.append(f"{rel}: missing OOXML workbook structure")
+                            continue
         except Exception as exc:
             invalid.append(f"{rel}: {exc}")
             continue

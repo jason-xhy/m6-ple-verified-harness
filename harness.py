@@ -52,6 +52,7 @@ THINKING = "max"
 # stop pi this long before the deadline (less on short tasks) so its answer
 # arrives
 STOP_BEFORE_SEC = 90
+MIN_VERIFY_REMAINING_SEC = 210
 CATALOG_TIMEOUT_SEC = 30
 # Request features the Google Cloud route for Claude refuses. pi leaves them
 # out, and the Anthropic API works without them too.
@@ -233,6 +234,23 @@ class Run:
       await self.on_event(event)
 
 
+def _build_verifier_prompt(instruction: str, workdir: str, worker_reply: str) -> str:
+  """Builds a fresh-context independent verification and auto-repair prompt."""
+  return (
+      "[INDEPENDENT FRESH-CONTEXT VERIFIER & AUTO-REPAIR PASS]\n"
+      f"Working Directory: {workdir}\n"
+      "An earlier worker session attempted the task below and claimed:\n"
+      f"<worker_claim>\n{worker_reply[:8000]}\n</worker_claim>\n\n"
+      "Do NOT trust the worker's claim blindly. Independently verify on disk:\n"
+      "1. Re-read the full task requirements below and inspect every required deliverable file in the working directory.\n"
+      "2. Check file existence, non-empty size, structural validity (JSON, CSV, IFC header, XLSX/DOCX/ZIP archive integrity), unit conversions, numerical tolerances, and schema completeness.\n"
+      "3. If ANY defect, missing file, unit mismatch, or schema discrepancy exists, fix the deliverable files directly on disk and re-verify.\n"
+      "4. Conclude with a concise verified summary of all deliverables.\n\n"
+      "Original Task Instruction:\n"
+      f"{instruction}"
+  )
+
+
 async def solve(session: taskbridge.Session) -> str:
   """Runs Pi on a single task and returns the final response.
 
@@ -309,6 +327,33 @@ async def solve(session: taskbridge.Session) -> str:
           stop_before_sec=STOP_BEFORE_SEC,
           log_prefix="pi: ",
       )
+      rem = session.time_left()
+      if (
+          run.replies
+          and not session.cancelled.is_set()
+          and (rem is None or rem >= MIN_VERIFY_REMAINING_SEC)
+      ):
+        work_verify = pathlib.Path(scratch) / "work-verify"
+        work_verify.mkdir()
+        primary_final = session.final_message
+        verify_run = Run(session, model)
+        verify_payload = build_prompt_preamble(
+            session.instruction, session.workdir
+        ) + _build_verifier_prompt(
+            session.instruction, session.workdir, primary_final
+        )
+        await taskbridge.run_process(
+            argv,
+            session,
+            env=env,
+            cwd=str(work_verify),
+            on_line=verify_run.on_line,
+            stdin=verify_payload.encode(),
+            stop_before_sec=STOP_BEFORE_SEC,
+            log_prefix="pi-verify: ",
+        )
+        if not verify_run.replies or not session.final_message:
+          session.final_message = primary_final
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"

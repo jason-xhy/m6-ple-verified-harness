@@ -1,9 +1,11 @@
 """Unit tests for ple_tools.engineering_verify and harness configuration."""
 from __future__ import annotations
 
+import asyncio
 import json
 import pathlib
 import sys
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -79,3 +81,113 @@ def test_prompt_preamble_and_submission_yaml():
     sub = yaml.safe_load((ROOT / "submission.yaml").read_text(encoding="utf-8"))
     assert sub["model_api"].startswith("google-cloud/")
     assert "serve.py" in sub["serve"]
+
+
+def test_archive_deliverables_extraction_and_validation(tmp_path: pathlib.Path):
+    instr = "Produce bundle/out.zip, docs/spec.docx, and calc/sheet.xlsx."
+    targets = extract_deliverable_targets(instr)
+    assert targets == ["bundle/out.zip", "docs/spec.docx", "calc/sheet.xlsx"]
+
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "calc").mkdir()
+
+    with zipfile.ZipFile(tmp_path / "bundle/out.zip", "w") as zf:
+        zf.writestr("ok.txt", "hello")
+    with zipfile.ZipFile(tmp_path / "docs/spec.docx", "w") as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+    with zipfile.ZipFile(tmp_path / "calc/sheet.xlsx", "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("xl/workbook.xml", "<workbook/>")
+
+    assert audit_deliverables(tmp_path, targets)["passed"] is True
+
+    # Invalid/corrupt archives must fail
+    (tmp_path / "bundle/out.zip").write_bytes(b"not a zip")
+    with zipfile.ZipFile(tmp_path / "docs/spec.docx", "w") as zf:
+        zf.writestr("other.xml", "<x/>")
+    with zipfile.ZipFile(tmp_path / "calc/sheet.xlsx", "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+
+    res_bad = audit_deliverables(tmp_path, targets)
+    assert res_bad["passed"] is False
+    assert len(res_bad["invalid"]) == 3
+
+
+def test_solve_fresh_context_verifier_pass_threshold_and_fallback(monkeypatch: pytest.MonkeyPatch):
+    import harness
+    import taskbridge
+
+    class _FakeRelay:
+        def __init__(self, session):
+            self.session = session
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def env(self):
+            return {}
+
+    class _FakeCancelled:
+        def is_set(self):
+            return False
+
+    class _FakeSession:
+        def __init__(self, remaining):
+            self.instruction = "Deliver reports/out.json"
+            self.workdir = "/tmp"
+            self.final_message = ""
+            self.cancelled = _FakeCancelled()
+            self._remaining = remaining
+
+        def time_left(self):
+            return self._remaining
+
+        async def usage(self, *args, **kwargs):
+            return None
+
+        async def log(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(taskbridge, "Relay", _FakeRelay)
+    monkeypatch.setattr(harness, "configure", lambda *args: ("anthropic", "claude-opus-5-5"))
+
+    # Case 1: >= 210s remaining -> runs primary + verifier pass
+    calls = []
+
+    async def _run_both(argv, session, **kwargs):
+        calls.append(kwargs["log_prefix"])
+        on_line = kwargs["on_line"]
+        if kwargs["log_prefix"] == "pi: ":
+            await on_line(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "draft"}]}}))
+        else:
+            await on_line(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "verified"}]}}))
+        return type("Done", (), {"code": 0, "stderr": ""})()
+
+    monkeypatch.setattr(taskbridge, "run_process", _run_both)
+    s1 = _FakeSession(300.0)
+    assert asyncio.run(harness.solve(s1)) == "verified"
+    assert calls == ["pi: ", "pi-verify: "]
+
+    # Case 2: < 210s remaining -> skips verifier pass
+    calls.clear()
+    s2 = _FakeSession(120.0)
+    assert asyncio.run(harness.solve(s2)) == "draft"
+    assert calls == ["pi: "]
+
+    # Case 3: verifier produces no reply -> preserves primary_final
+    calls.clear()
+
+    async def _run_empty_verify(argv, session, **kwargs):
+        calls.append(kwargs["log_prefix"])
+        if kwargs["log_prefix"] == "pi: ":
+            await kwargs["on_line"](json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "draft"}]}}))
+        return type("Done", (), {"code": 0, "stderr": ""})()
+
+    monkeypatch.setattr(taskbridge, "run_process", _run_empty_verify)
+    s3 = _FakeSession(300.0)
+    assert asyncio.run(harness.solve(s3)) == "draft"
+    assert calls == ["pi: ", "pi-verify: "]
