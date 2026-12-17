@@ -1,179 +1,62 @@
-"""Deterministic engineering verification helpers (units, deliverables, 3D clearances).
+"""Deterministic engineering verification helpers and unified CLI.
 
 Designed to run with zero third-party dependencies inside both the serve
 harness and task containers to prevent dropped unit conversions, missed
-deliverable files, and 3D MEP/structural clashes.
+deliverable files, code-clause/sizing errors, and 3D MEP/structural clashes.
 """
 from __future__ import annotations
 
-import csv
+import argparse
 import json
-import pathlib
-import re
+import sys
 from dataclasses import dataclass
-from typing import Iterable
 
-# Canonical base units per physical dimension:
-# length -> m, area -> m2, volume -> m3, force -> N, pressure -> Pa,
-# power -> W, flow -> m3/s, energy -> J
-_UNIT_FACTORS: dict[str, tuple[str, float]] = {
-    # Length (base: m)
-    "m": ("length", 1.0),
-    "mm": ("length", 1e-3),
-    "cm": ("length", 1e-2),
-    "km": ("length", 1e3),
-    "in": ("length", 0.0254),
-    "ft": ("length", 0.3048),
-    "yd": ("length", 0.9144),
-    # Area (base: m2)
-    "m2": ("area", 1.0),
-    "cm2": ("area", 1e-4),
-    "mm2": ("area", 1e-6),
-    "ft2": ("area", 0.09290304),
-    "in2": ("area", 0.00064516),
-    # Volume (base: m3)
-    "m3": ("volume", 1.0),
-    "L": ("volume", 1e-3),
-    "ft3": ("volume", 0.028316846592),
-    "gal": ("volume", 0.003785411784),
-    # Force (base: N)
-    "N": ("force", 1.0),
-    "kN": ("force", 1e3),
-    "MN": ("force", 1e6),
-    "lbf": ("force", 4.4482216152605),
-    "kip": ("force", 4448.2216152605),
-    # Pressure / Stress (base: Pa)
-    "Pa": ("pressure", 1.0),
-    "kPa": ("pressure", 1e3),
-    "MPa": ("pressure", 1e6),
-    "GPa": ("pressure", 1e9),
-    "bar": ("pressure", 1e5),
-    "psi": ("pressure", 6894.757293168),
-    "ksi": ("pressure", 6894757.293168),
-    "psf": ("pressure", 47.88025898033584),
-    "inH2O": ("pressure", 249.08891),
-    # Power (base: W)
-    "W": ("power", 1.0),
-    "kW": ("power", 1e3),
-    "MW": ("power", 1e6),
-    "BTU/h": ("power", 0.2930710701722222),
-    "TR": ("power", 3516.852842066667),
-    "hp": ("power", 745.6998715822702),
-    # Volumetric flow (base: m3/s)
-    "m3/s": ("flow", 1.0),
-    "m3/h": ("flow", 1.0 / 3600.0),
-    "L/s": ("flow", 1e-3),
-    "L/min": ("flow", 1e-3 / 60.0),
-    "cfm": ("flow", 0.0004719474432),
-    "gpm": ("flow", 0.0000630901964),
-    # Energy (base: J)
-    "J": ("energy", 1.0),
-    "kJ": ("energy", 1e3),
-    "MJ": ("energy", 1e6),
-    "kWh": ("energy", 3.6e6),
-    "BTU": ("energy", 1055.05585262),
-}
-
-
-def convert_unit(value: float, from_unit: str, to_unit: str) -> float:
-    """Converts a scalar value between compatible engineering units.
-
-    Supports SI and Imperial length, area, volume, force, pressure/stress,
-    power/HVAC cooling, volumetric flow, and energy units, plus C/F/K.
-    """
-    if from_unit == to_unit:
-        return float(value)
-    temp_units = {"C", "F", "K"}
-    if from_unit in temp_units or to_unit in temp_units:
-        if from_unit not in temp_units or to_unit not in temp_units:
-            raise ValueError(f"Incompatible units: {from_unit!r} -> {to_unit!r}")
-        c = float(value)
-        if from_unit == "F":
-            c = (c - 32.0) * 5.0 / 9.0
-        elif from_unit == "K":
-            c = c - 273.15
-        if to_unit == "C":
-            return c
-        if to_unit == "F":
-            return c * 9.0 / 5.0 + 32.0
-        return c + 273.15
-
-    if from_unit not in _UNIT_FACTORS:
-        raise ValueError(f"Unknown source unit: {from_unit!r}")
-    if to_unit not in _UNIT_FACTORS:
-        raise ValueError(f"Unknown target unit: {to_unit!r}")
-    dim_from, fac_from = _UNIT_FACTORS[from_unit]
-    dim_to, fac_to = _UNIT_FACTORS[to_unit]
-    if dim_from != dim_to:
-        raise ValueError(
-            f"Dimension mismatch: {from_unit!r} ({dim_from}) -> {to_unit!r} ({dim_to})"
-        )
-    return float(value) * fac_from / fac_to
-
-
-_DELIVERABLE_EXTS = (
-    "md", "txt", "json", "csv", "xlsx", "pdf", "ifc", "dxf", "py", "yaml", "yml"
+from ple_tools import deliverable_audit, electrical, mechanical, structural, units
+from ple_tools.deliverable_audit import (
+    audit_deliverables,
+    audit_manifest,
+    check_citation_and_crossref_integrity,
+    classify_task_failure,
+    extract_deliverable_targets,
+    validate_file_integrity,
 )
-_PATH_RE = re.compile(
-    rf"(?<![A-Za-z0-9_])([A-Za-z0-9_./-]+\.(?:{'|'.join(_DELIVERABLE_EXTS)}))\b"
+from ple_tools.units import (
+    _UNIT_FACTORS,
+    Quantity,
+    check_unit_consistency,
+    convert_unit,
+    get_dimension_vector,
+    get_unit_dimension,
+    is_compatible,
+    normalize_unit,
+    parse_quantity,
 )
 
-
-def extract_deliverable_targets(instruction: str) -> list[str]:
-    """Extracts likely file deliverable paths referenced in a task instruction."""
-    seen: set[str] = set()
-    targets: list[str] = []
-    for match in _PATH_RE.finditer(instruction or ""):
-        cand = match.group(1).lstrip("./")
-        if cand not in seen:
-            seen.add(cand)
-            targets.append(cand)
-    return targets
-
-
-def audit_deliverables(workdir: str | pathlib.Path, required_paths: Iterable[str]) -> dict:
-    """Verifies that required deliverable files exist, are non-empty, and parse cleanly."""
-    root = pathlib.Path(workdir)
-    missing: list[str] = []
-    empty: list[str] = []
-    invalid: list[str] = []
-    ok: list[str] = []
-
-    for rel in required_paths:
-        p = root / rel if not pathlib.Path(rel).is_absolute() else pathlib.Path(rel)
-        if not p.exists() or not p.is_file():
-            missing.append(str(rel))
-            continue
-        if p.stat().st_size == 0:
-            empty.append(str(rel))
-            continue
-        ext = p.suffix.lower()
-        try:
-            if ext == ".json":
-                json.loads(p.read_text(encoding="utf-8"))
-            elif ext == ".csv":
-                with p.open(encoding="utf-8", newline="") as fh:
-                    rows = list(csv.reader(fh))
-                if not rows:
-                    empty.append(str(rel))
-                    continue
-            elif ext == ".ifc":
-                head = p.read_text(encoding="utf-8", errors="ignore")[:512]
-                if "ISO-10303-21;" not in head:
-                    invalid.append(f"{rel}: missing ISO-10303-21 header")
-                    continue
-        except Exception as exc:
-            invalid.append(f"{rel}: {exc}")
-            continue
-        ok.append(str(rel))
-
-    return {
-        "passed": not (missing or empty or invalid),
-        "ok": ok,
-        "missing": missing,
-        "empty": empty,
-        "invalid": invalid,
-    }
+__all__ = [
+    "AABB",
+    "Quantity",
+    "_UNIT_FACTORS",
+    "audit_deliverables",
+    "audit_manifest",
+    "build_prompt_preamble",
+    "check_aabb_clearances",
+    "check_citation_and_crossref_integrity",
+    "check_unit_consistency",
+    "classify_task_failure",
+    "convert_unit",
+    "deliverable_audit",
+    "electrical",
+    "extract_deliverable_targets",
+    "get_dimension_vector",
+    "get_unit_dimension",
+    "is_compatible",
+    "mechanical",
+    "normalize_unit",
+    "parse_quantity",
+    "structural",
+    "units",
+    "validate_file_integrity",
+]
 
 
 @dataclass(frozen=True)
@@ -224,3 +107,115 @@ def build_prompt_preamble(instruction: str, workdir: str) -> str:
     if targets:
         lines.append(f"4. Candidate file paths detected in prompt: {', '.join(targets[:12])}")
     return "\n".join(lines) + "\n\n"
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m ple_tools.engineering_verify",
+        description="Unified multi-discipline engineering verification CLI",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_manifest = sub.add_parser("audit-manifest", help="Audit artifacts/manifest.json and task deliverables")
+    p_manifest.add_argument("manifest", help="Path to manifest.json")
+    p_manifest.add_argument("--artifacts-root", default=None, help="Optional artifacts root directory")
+    p_manifest.add_argument("--json", action="store_true", help="Emit full JSON report")
+
+    p_deliv = sub.add_parser("audit-deliverables", help="Audit deliverable files in a workdir")
+    p_deliv.add_argument("workdir", help="Working directory")
+    p_deliv.add_argument("paths", nargs="+", help="Relative or absolute deliverable paths")
+
+    p_conv = sub.add_parser("convert", help="Convert engineering unit value")
+    p_conv.add_argument("value", type=float, help="Numeric value")
+    p_conv.add_argument("from_unit", help="Source unit")
+    p_conv.add_argument("to_unit", help="Target unit")
+
+    p_vd = sub.add_parser("check-vd", help="Check NEC electrical voltage drop")
+    p_vd.add_argument("--current", type=float, required=True)
+    p_vd.add_argument("--voltage", type=float, required=True)
+    p_vd.add_argument("--length", type=float, required=True)
+    p_vd.add_argument("--resistance", type=float, required=True)
+    p_vd.add_argument("--phase", type=int, default=1, choices=[1, 3])
+    p_vd.add_argument("--max-pct", type=float, default=3.0)
+
+    p_heat = sub.add_parser("check-heat-ip", help="Check Q = 500 * GPM * dT heat balance")
+    p_heat.add_argument("--gpm", type=float, required=True)
+    p_heat.add_argument("--dt-f", type=float, required=True)
+    p_heat.add_argument("--expected-tons", type=float, default=None)
+
+    p_load = sub.add_parser("check-load-combos", help="Evaluate ASCE-7 LRFD load combinations")
+    p_load.add_argument("--dead", type=float, default=0.0)
+    p_load.add_argument("--live", type=float, default=0.0)
+    p_load.add_argument("--wind", type=float, default=0.0)
+    p_load.add_argument("--seismic", type=float, default=0.0)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_cli_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "audit-manifest":
+        res = audit_manifest(args.manifest, args.artifacts_root)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"Manifest Audit: passed={res['passed']} tasks={res['task_count']} "
+                f"mean_reward={res['mean_reward']:.4f}"
+            )
+            print(f"Taxonomy: {json.dumps(res['taxonomy_counts'])}")
+            failed_files = [
+                tid for tid, info in res["tasks"].items() if not info["files_valid"]
+            ]
+            if failed_files:
+                print(f"Files failed validation: {failed_files}")
+        return 0 if res["passed"] else 1
+
+    if args.command == "audit-deliverables":
+        res = audit_deliverables(args.workdir, args.paths)
+        print(json.dumps(res, indent=2))
+        return 0 if res["passed"] else 1
+
+    if args.command == "convert":
+        out = convert_unit(args.value, args.from_unit, args.to_unit)
+        print(f"{out:.6g} {normalize_unit(args.to_unit)}")
+        return 0
+
+    if args.command == "check-vd":
+        res = electrical.check_voltage_drop(
+            current_a=args.current,
+            voltage_v=args.voltage,
+            length=args.length,
+            resistance_ohm_per_unit=args.resistance,
+            phase=args.phase,
+            max_pct_vd=args.max_pct,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res["passed"] else 1
+
+    if args.command == "check-heat-ip":
+        res = mechanical.check_heat_rejection_balance_ip(
+            flow_gpm=args.gpm,
+            delta_t_f=args.dt_f,
+            expected_tons=args.expected_tons,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res["passed"] else 1
+
+    if args.command == "check-load-combos":
+        res = structural.asce7_lrfd_combinations(
+            dead=args.dead,
+            live=args.live,
+            wind=args.wind,
+            seismic=args.seismic,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

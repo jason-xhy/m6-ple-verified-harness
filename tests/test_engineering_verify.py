@@ -19,6 +19,7 @@ from ple_tools.engineering_verify import (
     check_aabb_clearances,
     convert_unit,
     extract_deliverable_targets,
+    main as cli_main,
 )
 
 
@@ -79,3 +80,25 @@ def test_prompt_preamble_and_submission_yaml():
     sub = yaml.safe_load((ROOT / "submission.yaml").read_text(encoding="utf-8"))
     assert sub["model_api"].startswith("google-cloud/")
     assert "serve.py" in sub["serve"]
+
+
+def test_unified_cli_subcommands(capsys):
+    rc = cli_main(["convert", "1", "TR", "kW"])
+    assert rc == 0
+    assert "3.51685 kW" in capsys.readouterr().out
+
+    rc_vd = cli_main([
+        "check-vd", "--current", "20", "--voltage", "120",
+        "--length", "0.02", "--resistance", "1.93", "--phase", "1",
+    ])
+    assert rc_vd == 0
+
+    rc_heat = cli_main(["check-heat-ip", "--gpm", "240", "--dt-f", "10", "--expected-tons", "100"])
+    assert rc_heat == 0
+
+    rc_load = cli_main(["check-load-combos", "--dead", "20", "--live", "50", "--wind", "35"])
+    assert rc_load == 0
+
+    rc_man = cli_main(["audit-manifest", str(ROOT / "artifacts" / "manifest.json")])
+    assert rc_man == 0
+    assert "tasks=29" in capsys.readouterr().out
