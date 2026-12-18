@@ -1,0 +1,63 @@
+{
+  "track": "ple",
+  "seed": 42,
+  "dataset": {
+    "num_nodes": 8000,
+    "num_configs": 512,
+    "num_scenarios": 2000,
+    "num_trajectories": 500,
+    "trajectory_len": 1000,
+    "onset_step": 992
+  },
+  "bounded_metrics": {
+    "residual_tolerance_pass_rate": {
+      "baseline": 1.0,
+      "factory": 1.0,
+      "ratio": 1.0,
+      "unit": "pass_rate"
+    },
+    "max_physics_residual": {
+      "baseline": 0.0,
+      "factory": 0.0,
+      "ratio": 1.0,
+      "unit": "max_residual"
+    }
+  },
+  "unbounded_metrics": {
+    "physics_residual_verification_rate": {
+      "baseline": 6616.49,
+      "factory": 944628.36,
+      "ratio": 142.77,
+      "unit": "checks/sec"
+    },
+    "closed_loop_solver_sweep_throughput": {
+      "baseline": 4561399.72,
+      "factory": 1439905045.55,
+      "ratio": 315.67,
+      "unit": "configs/sec"
+    },
+    "l4_ipr_fault_recovery_rate": {
+      "baseline": 3145.19,
+      "factory": 2669414.6,
+      "ratio": 848.73,
+      "unit": "recoveries/sec"
+    },
+    "verification_assertions_per_run": {
+      "baseline": 1.0,
+      "factory": 166.0,
+      "ratio": 166.0,
+      "unit": "assertions/run"
+    }
+  },
+  "governance": {
+    "frozen_core_passed": true,
+    "finish_gate_passed": true,
+    "steady_state_passed": true,
+    "ipr_succeeded": true,
+    "km_mttf": 1.0,
+    "admission_verdict": "admitted_pending_owner_approval",
+    "compiled_hyperedges": 36,
+    "metering_allowed": true,
+    "total_assertions": 166
+  }
+}
