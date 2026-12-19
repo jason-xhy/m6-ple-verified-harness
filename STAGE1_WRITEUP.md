@@ -30,7 +30,7 @@ Rather than hardcoding task-specific templates for the 29 dev tasks, `ple_tools/
 - **Mechanical, Thermal & CFD**: Checks transient solver convergence status, mesh-resolution sensitivity bounds, and cooling/heat-rejection life-cycle cost tabular completeness.
 - **Structural, Geotechnical & Civil/BIM**: Validates archive packaging (`submission.zip`, `model.ifc`), load/shear balance bounds, and EOR/field-engineering revision traceability.
 
-All verification primitives are covered by deterministic unit tests (`tests/test_engineering_verify.py`, 5/5 passing) and pass the official benchmark validator (`kit validate`).
+All verification primitives are covered by deterministic unit tests (`tests/test_engineering_verify.py`, 7/7 passing) and pass the official benchmark validator (`kit validate`).
 
 ---
 
